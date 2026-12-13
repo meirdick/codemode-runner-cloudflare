@@ -563,11 +563,11 @@ it('prints no account ID, email, account name, token scope or workers.dev host o
         ->and($all)->not->toContain('0123456789abcdef0123456789abcdef')
         ->and($all)->not->toContain('fedcba9876543210fedcba9876543210')
         ->and($all)->not->toContain('00112233445566778899aabbccddeeff')
-        ->and($all)->not->toContain('jane.doe@example.org')
-        ->and($all)->not->toContain('Doe Widgets')
-        ->and($all)->not->toContain("jane.doe@example.org's Account")
+        ->and($all)->not->toContain('owner@example.org')
+        ->and($all)->not->toContain('Example Widgets')
+        ->and($all)->not->toContain("owner@example.org's Account")
         ->and($all)->not->toContain('workers_scripts')
-        ->and($all)->not->toContain('jane-doe-sub')
+        ->and($all)->not->toContain('owner-sub')
         ->and($all)->not->toContain('fake-sub');
 })->with([
     'the check for a Worker of the name' => [['FAKE_LIST_FAIL' => '1'], []],
