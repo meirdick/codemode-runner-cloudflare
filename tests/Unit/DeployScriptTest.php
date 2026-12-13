@@ -568,7 +568,12 @@ it('prints no account ID, email, account name, token scope or workers.dev host o
         ->and($all)->not->toContain("owner@example.org's Account")
         ->and($all)->not->toContain('workers_scripts')
         ->and($all)->not->toContain('owner-sub')
-        ->and($all)->not->toContain('fake-sub');
+        ->and($all)->not->toContain('fake-sub')
+        // No color codes, and no path in the home folder (it holds the user name of the machine).
+        ->and($all)->toContain('A colored line of wrangler')
+        ->and($all)->not->toContain("\033")
+        ->and($all)->not->toContain($box['dir'].'/home')
+        ->and($all)->not->toContain('Credentials are stored');
 })->with([
     'the check for a Worker of the name' => [['FAKE_LIST_FAIL' => '1'], []],
     'the deploy' => [['FAKE_DEPLOY_FAIL' => '1'], ['--name', 'codemode-shop']],

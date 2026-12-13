@@ -44,6 +44,10 @@ auth_table() {
   echo "  \`Example Widgets Ltd\`: \`00112233445566778899aabbccddeeff\`"
   echo "The Worker answers on codemode-shop.owner-sub.workers.dev."
   echo "✘ [ERROR] Authentication error [code: 10000]"
+  # wrangler also prints colors when its output is not a terminal, and two paths in the home folder.
+  printf '\033[31m✘ \033[41;31m[\033[41;97mERROR\033[41;31m]\033[0m \033[1mA colored line of wrangler\033[0m\n'
+  echo "Credentials are stored in: ${HOME}/.wrangler/config/default.toml"
+  echo "🪵  Logs were written to \"${HOME}/.config/.wrangler/logs/wrangler-2026-12-13_17-19-06_123.log\""
 }
 cmd="${1:-}"
 shift || true

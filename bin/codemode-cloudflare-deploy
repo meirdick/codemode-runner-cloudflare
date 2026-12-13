@@ -197,8 +197,17 @@ hint="Check the account ID in CLOUDFLARE_ACCOUNT_ID (wrangler whoami lists yours
 # auth error wrangler prints the login: the email, a table of the accounts
 # (name and ID) and the scopes of the token. The script drops the table, the
 # scopes and the list of accounts, and replaces each email address and host.
+# It also removes color codes (wrangler prints some with NO_COLOR set), drops
+# the line with the path of the wrangler credentials, and writes "~" for the
+# home folder: its path holds the user name of the machine.
 redact() {
+  local esc home
+  esc="$(printf '\033')"
+  home="$(printf '%s' "${HOME:-}" | sed -e 's/[][\.*^$#+?(){}|]/\\&/g')"
   sed -E \
+    -e "s/${esc}\\[[0-9;?]*[A-Za-z]//g" \
+    -e '/Credentials are stored/d' \
+    ${home:+-e "s#${home}#~#g"} \
     -e '/(┌|├|│|└|┐|┤|┘|╭|╰|╮|╯|─)/d' \
     -e '/^[[:space:]]*[|+][-=+|[:space:]]*$/d' \
     -e '/^[[:space:]]*\|.*\|[[:space:]]*$/d' \
