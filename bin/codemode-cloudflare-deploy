@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+# Deploys the loader Worker of the Cloudflare runner (SPEC.md rule 15.5),
+# sets a new random RUNNER_TOKEN secret, and writes CODEMODE_CLOUDFLARE_URL,
+# CODEMODE_CLOUDFLARE_TOKEN and CODEMODE_CLOUDFLARE_WORKER to an env file.
+# In a Laravel app, php artisan codemode:install cloudflare runs it for you.
+#
+#   CLOUDFLARE_ACCOUNT_ID=<account> vendor/bin/codemode-cloudflare-deploy \
+#     [--env-file PATH] [--name NAME] [--keep-token] [--daily-cap N] [--replace]
+#
+# --env-file    the env file (default: .env in the current directory). The
+#               other lines, their order, and the owner, the group and the
+#               mode of the file stay; a new file gets mode 600. A symlinked
+#               file: the target gets the lines, and the link stays. The
+#               script checks that it can write the file before it deploys.
+# --name        the Worker name; it must start with codemode-. Default: the
+#               CODEMODE_CLOUDFLARE_WORKER line of the env file, else the name
+#               in its CODEMODE_CLOUDFLARE_URL, else codemode-runner.
+# --keep-token  deploy the code only: the secret and the env file stay as they are
+# --daily-cap   MAX_DYNAMIC_WORKERS_PER_DAY, the daily cap on Dynamic Workers.
+#               Default: the cap that the Worker has now (GET /health with the
+#               URL and the token of the env file), else 1000 for a new
+#               Worker. With --keep-token and no cap to read, give --daily-cap.
+# --replace     write over a Worker of this name that the env file does not
+#               hold (its code and cap change; with no --keep-token its token
+#               changes too, and an app that uses it stops). Also: give a new
+#               token to a Worker of the name of the env file on another
+#               workers.dev subdomain (another account). With no --replace,
+#               the script refuses both (exit 2).
+#
+# WRANGLER names the wrangler command (default: wrangler on PATH). It can have
+# arguments, split at spaces, for example "npx wrangler". It is not run as
+# shell code, so a path with a space does not work. A relative path, for
+# example node_modules/.bin/wrangler, is a path from the current directory.
+#
+# The daily cap (SPEC.md rule 12.11) counts the Dynamic Worker starts of one
+# UTC day: each run adds 1 (a replay run too, once), each retry of a start
+# adds 1, and a start that the cap refuses adds 1 but loads nothing (the
+# runner does not retry it). Past the cap, every run gets
+# RunnerUnavailable(capacity) until 00:00 UTC. Read the count:
+#
+#   curl -H "Authorization: Bearer $CODEMODE_CLOUDFLARE_TOKEN" "$CODEMODE_CLOUDFLARE_URL/health"
+#
+# gives {"ok":true,...,"cap":{"day":"YYYY-MM-DD","count":N,"cap":N}}. From
+# PHP: CloudflareRunner::dailyCap(). A redeploy keeps the day's count.
+#
+# Needs: wrangler 4.156 or later (logged in), openssl, curl, and a Workers
+# Paid plan (Dynamic Workers). The Worker refuses every run until the secret
+# is set (fail closed). The script prints no token, no URL, no account ID, no
+# account name and no email address: it redacts the wrangler output that it
+# prints after a fault.
+set -euo pipefail
+
+me="codemode-cloudflare-deploy"
+usage_error() { echo "$me: $*" >&2; exit 2; }
+fault() { echo "$me: $*" >&2; exit 1; }
+
+here="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+env_file=""
+keep_token=0
+replace=0
+name=""
+daily_cap=""
+
+# An option and its value: "<option> needs a value" when there is none.
+value_of() {
+  if [ $# -lt 2 ] || [ -z "$2" ] || [[ "$2" == --* ]]; then
+    usage_error "$1 needs a value"
+  fi
+}
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --env-file) value_of "$@"; env_file="$2"; shift 2 ;;
+    --name) value_of "$@"; name="$2"; shift 2 ;;
+    --daily-cap) value_of "$@"; daily_cap="$2"; shift 2 ;;
+    --keep-token) keep_token=1; shift ;;
+    --replace) replace=1; shift ;;
+    *) usage_error "unknown option: $1" ;;
+  esac
+done
+
+if [ -n "$daily_cap" ] && ! [[ "$daily_cap" =~ ^[0-9]+$ ]]; then
+  usage_error "--daily-cap takes a whole number"
+fi
+if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+  usage_error "set CLOUDFLARE_ACCOUNT_ID (wrangler whoami lists the account IDs)"
+fi
+if ! [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[A-Za-z0-9_-]+$ ]]; then
+  usage_error "CLOUDFLARE_ACCOUNT_ID can hold only letters, digits, - and _ (wrangler whoami lists the account IDs)"
+fi
+
+# WRANGLER: split at spaces into a command and its arguments. No eval.
+read -r -a wrangler <<< "${WRANGLER:-wrangler}" || true
+if [ "${#wrangler[@]}" -eq 0 ]; then
+  usage_error "WRANGLER is blank. Set it to the path of wrangler, or unset it"
+fi
+# A relative path with a slash (node_modules/.bin/wrangler) is a path from
+# the current directory. wrangler runs from a temp folder, so make it
+# absolute here.
+if [[ "${wrangler[0]}" == */* && "${wrangler[0]}" != /* ]]; then
+  wrangler[0]="$PWD/${wrangler[0]}"
+fi
+if ! command -v "${wrangler[0]}" > /dev/null 2>&1; then
+  usage_error "the wrangler command ${wrangler[0]} is not found. Install wrangler 4.156 or later, or set WRANGLER to its path or to a command such as \"npx wrangler\" (split at spaces, no quotes)"
+fi
+
+env_file="${env_file:-$PWD/.env}"
+
+# The value of the last KEY= line of the env file, with no quotes.
+env_value() {
+  [ -f "$env_file" ] || return 0
+  local line
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?$1=" "$env_file" | tail -n 1 || true)"
+  line="${line#*=}"
+  line="${line%$'\r'}"
+  line="${line#\"}"; line="${line%\"}"
+  line="${line#\'}"; line="${line%\'}"
+  printf '%s' "$line"
+}
+
+# The Worker name of a workers.dev URL (https://<name>.<subdomain>.workers.dev).
+url_name() {
+  local host="${1#*://}"
+  host="${host%%/*}"
+  host="${host%%:*}"
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  case "$host" in *.workers.dev) ;; *) return 0 ;; esac
+  local label="${host%%.*}"
+  if [[ "$label" =~ ^codemode-[a-z0-9-]+$ ]]; then printf '%s' "$label"; fi
+}
+
+# The workers.dev subdomain of a URL (it names the account), else nothing.
+url_subdomain() {
+  local host="${1#*://}"
+  host="${host%%/*}"
+  host="${host%%:*}"
+  host="$(printf '%s' "$host" | tr '[:upper:]' '[:lower:]')"
+  case "$host" in *.*.workers.dev) ;; *) return 0 ;; esac
+  host="${host#*.}"
+  printf '%s' "${host%.workers.dev}"
+}
+
+current_url="$(env_value CODEMODE_CLOUDFLARE_URL)"
+current_token="$(env_value CODEMODE_CLOUDFLARE_TOKEN)"
+current_worker="$(env_value CODEMODE_CLOUDFLARE_WORKER)"
+current_url_name="$(url_name "$current_url")"
+
+name_from="--name"
+if [ -z "$name" ]; then
+  if [ -n "$current_worker" ]; then
+    name="$current_worker"; name_from="CODEMODE_CLOUDFLARE_WORKER of $env_file"
+  elif [ -n "$current_url_name" ]; then
+    name="$current_url_name"; name_from="the URL in $env_file"
+  else
+    name="codemode-runner"; name_from="the default name"
+  fi
+fi
+if ! [[ "$name" =~ ^codemode-[a-z0-9]([a-z0-9-]*[a-z0-9])?$ ]] || [ "${#name}" -gt 63 ]; then
+  usage_error "the Worker name must start with codemode-, and hold only lowercase letters, digits and - (at most 63 characters). Got: $name"
+fi
+
+# Does the env file hold the URL and the token of this Worker?
+holds_worker=0
+if [ -n "$current_url" ] && [ -n "$current_token" ]; then
+  if [ "$current_worker" = "$name" ] || { [ -z "$current_worker" ] && [ "$current_url_name" = "$name" ]; }; then
+    holds_worker=1
+  fi
+fi
+
+workerd_dir="$here/../runner-workerd/worker"
+if [ ! -f "$workerd_dir/hosted.js" ]; then
+  usage_error "$workerd_dir/hosted.js is missing (codemode/runner-workerd)"
+fi
+
+# The file that gets the lines: the target of a symlinked env file, so that
+# the link stays (a release folder that links a shared .env).
+env_target="$(readlink -f -- "$env_file" 2> /dev/null || true)"
+env_target="${env_target:-$env_file}"
+
+# A deploy that makes a new token must be able to write the env file, else
+# the new token is lost and every app server gets HTTP 401. Check it before
+# any change on the account.
+if [ "$keep_token" = 0 ]; then
+  if [ -e "$env_target" ]; then
+    if [ ! -f "$env_target" ] || [ ! -w "$env_target" ]; then
+      fault "cannot write $env_file. Nothing was deployed. Make it writable for this user, then run the script again."
+    fi
+  elif ! mkdir -p "$(dirname "$env_target")" 2> /dev/null || [ ! -w "$(dirname "$env_target")" ]; then
+    fault "cannot write $env_file: cannot make a file in $(dirname "$env_target"). Nothing was deployed. Give another path with --env-file, or make the folder writable."
+  fi
+fi
+
+hint="Check the account ID in CLOUDFLARE_ACCOUNT_ID (wrangler whoami lists yours), the login (wrangler login), the Workers Paid plan (Dynamic Workers need it) and the workers.dev subdomain of the account (Workers and Pages in the dashboard)."
+
+# wrangler output with no account data: no account ID (the one of
+# CLOUDFLARE_ACCOUNT_ID and each other ID of 32 hex characters), no email
+# address, no account name, no token scope and no workers.dev host. After an
+# auth error wrangler prints the login: the email, a table of the accounts
+# (name and ID) and the scopes of the token. The script drops the table, the
+# scopes and the list of accounts, and replaces each email address and host.
+redact() {
+  sed -E \
+    -e '/(┌|├|│|└|┐|┤|┘|╭|╰|╮|╯|─)/d' \
+    -e '/^[[:space:]]*[|+][-=+|[:space:]]*$/d' \
+    -e '/^[[:space:]]*\|.*\|[[:space:]]*$/d' \
+    -e '/Token Permissions/,/^[[:space:]]*$/d' \
+    -e '/^[[:space:]]*Scope \(Access\)/d' \
+    -e '/[Aa]vailable accounts/d' \
+    -e '/^[[:space:]]*`[^`]*`:[[:space:]]*`[^`]*`/d' \
+    -e "s/${CLOUDFLARE_ACCOUNT_ID}/<account ID>/g" \
+    -e 's/[0-9A-Fa-f]{32}/<account ID>/g' \
+    -e 's/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/<email>/g' \
+    -e 's#(https?://)?[A-Za-z0-9.-]+\.workers\.dev#\1<name>.<subdomain>.workers.dev#g' "$1"
+}
+
+# The output of a failed wrangler call: the reason and the hint first, the
+# redacted wrangler output, then the reason and the hint again, so that the
+# last line says what to check.
+wrangler_fault() {
+  echo "$me: $1 $hint" >&2
+  redact "$log" >&2
+  echo "$me: $1 $hint" >&2
+  exit 1
+}
+
+# The deploy runs from a copy in a temp folder: wrangler writes .wrangler/
+# next to its config, and nothing goes into vendor. The copy goes on exit,
+# also on a fault.
+work="$(mktemp -d "${TMPDIR:-/tmp}/codemode-deploy.XXXXXX")"
+env_tmp=""
+cleanup() {
+  rm -rf "$work"
+  if [ -n "$env_tmp" ]; then rm -f "$env_tmp"; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+mkdir -p "$work/runner-cloudflare/worker" "$work/runner-workerd"
+cp "$here/worker/wrangler.jsonc" "$work/runner-cloudflare/worker/wrangler.jsonc"
+cp -RL "$workerd_dir" "$work/runner-workerd/worker"
+rm -rf "$work/runner-workerd/worker/.wrangler"
+config="$work/runner-cloudflare/worker/wrangler.jsonc"
+log="$work/wrangler.log"
+
+# No banner and no colors: the output goes to a log that the script redacts.
+run_wrangler() {
+  (cd "$work/runner-cloudflare/worker" && WRANGLER_HIDE_BANNER=true FORCE_COLOR=0 NO_COLOR=1 "${wrangler[@]}" "$@")
+}
+
+# The cap that the Worker has now, from GET /health with the token of the
+# env file. The token goes to curl on stdin, not in its arguments.
+current_cap() {
+  command -v curl > /dev/null 2>&1 || return 0
+  local body
+  body="$(printf 'Authorization: Bearer %s\n' "$current_token" | curl -fsS --max-time 10 -H @- "${current_url%/}/health" 2> /dev/null)" || return 0
+  printf '%s' "$body" | grep -Eo '"cap":[0-9]+' | head -n 1 | cut -d: -f2 || true
+}
+
+cap_from="--daily-cap"
+if [ -z "$daily_cap" ] && [ "$holds_worker" = 1 ]; then
+  daily_cap="$(current_cap)"
+  cap_from="kept: the cap that $name has now"
+fi
+if [ -z "$daily_cap" ]; then
+  if [ "$keep_token" = 1 ]; then
+    usage_error "cannot read the daily cap that $name has now (GET /health with the URL and the token of $env_file), so --keep-token would set it to 1000. Give the cap with --daily-cap N"
+  fi
+  daily_cap="$(grep -Eo '"MAX_DYNAMIC_WORKERS_PER_DAY": *"[0-9]+"' "$config" | grep -Eo '[0-9]+' | head -n 1 || true)"
+  daily_cap="${daily_cap:-1000}"
+  if [ "$holds_worker" = 1 ]; then
+    cap_from="the default: the cap that $name has now cannot be read"
+  else
+    cap_from="the default"
+  fi
+fi
+
+# A deploy to a Worker that the env file does not hold: is a Worker of this
+# name on the account? It can serve another app. A code-only deploy
+# (--keep-token) is checked too: it sets the code and the cap of that Worker.
+if [ "$holds_worker" = 0 ] && [ "$replace" = 0 ]; then
+  if run_wrangler deployments list --name "$name" > "$log" 2>&1; then
+    usage_error "A Worker named $name is on the account, and $env_file does not hold its URL and token. It can serve another app: a deploy writes over its code and its daily cap, and with no --keep-token it gives it a new token, so that app stops. Give another name with --name (it must start with codemode-), or give --replace to write over $name."
+  elif ! grep -q '\[code: 10007\]' "$log"; then
+    wrangler_fault "cannot check whether a Worker named $name is on the account."
+  fi
+fi
+
+echo "deploying $name (name from $name_from), daily cap $daily_cap"
+if ! run_wrangler deploy -c "$config" --name "$name" --var "MAX_DYNAMIC_WORKERS_PER_DAY:$daily_cap" > "$log" 2>&1; then
+  wrangler_fault "wrangler deploy of $name failed."
+fi
+url="$(grep -Eo 'https://[a-zA-Z0-9.-]+\.workers\.dev' "$log" | head -n 1 || true)"
+if [ -z "$url" ]; then
+  wrangler_fault "cannot read the workers.dev URL from the deploy output of $name."
+fi
+
+cap_line="daily cap: $daily_cap Dynamic Worker starts per UTC day ($cap_from); refused starts count too. GET /health with the token gives the day, the count and the cap."
+
+if [ "$keep_token" = 1 ]; then
+  echo "deployed $name (the code only); the token and $env_file are unchanged"
+  echo "$cap_line"
+  exit 0
+fi
+
+# The env file holds this Worker on another workers.dev subdomain: the
+# deploy reached a Worker of the same name on another account (for example
+# an env file of production, and the account ID of staging). A new token
+# would stop the app of that Worker.
+old_sub="$(url_subdomain "$current_url")"
+new_sub="$(url_subdomain "$url")"
+if [ "$holds_worker" = 1 ] && [ "$replace" = 0 ] && [ -n "$old_sub" ] && [ -n "$new_sub" ] && [ "$old_sub" != "$new_sub" ]; then
+  usage_error "$name on the account of CLOUDFLARE_ACCOUNT_ID has another workers.dev subdomain than the URL in $env_file, so the env file holds a Worker of another account. The code and the daily cap ($daily_cap) of $name on this account are deployed. Its token and $env_file did not change. Check CLOUDFLARE_ACCOUNT_ID (wrangler whoami lists the account IDs), or give --replace to give $name on this account a new token and write it to $env_file."
+fi
+
+# The three lines in place of the old ones (or at the end); every other line
+# and the order stay. The values go to awk in its environment, not in its
+# arguments. The new text goes to the private temp folder first.
+token="$(openssl rand -hex 32)"
+env_new="$work/env.new"
+if [ -f "$env_target" ]; then
+  CM_URL="$url" CM_TOKEN="$token" CM_WORKER="$name" awk '
+    BEGIN {
+      keys[1] = "CODEMODE_CLOUDFLARE_URL"; value["CODEMODE_CLOUDFLARE_URL"] = ENVIRON["CM_URL"]
+      keys[2] = "CODEMODE_CLOUDFLARE_TOKEN"; value["CODEMODE_CLOUDFLARE_TOKEN"] = ENVIRON["CM_TOKEN"]
+      keys[3] = "CODEMODE_CLOUDFLARE_WORKER"; value["CODEMODE_CLOUDFLARE_WORKER"] = ENVIRON["CM_WORKER"]
+    }
+    {
+      key = $0
+      if (index(key, "=") > 0) {
+        sub(/=.*/, "", key)
+        sub(/^[ \t]*(export[ \t]+)?/, "", key)
+        sub(/[ \t]+$/, "", key)
+        if (key in value) {
+          if (!(key in done)) { print key "=" value[key]; done[key] = 1 }
+          next
+        }
+      }
+      print
+    }
+    END {
+      for (i = 1; i <= 3; i++) if (!(keys[i] in done)) print keys[i] "=" value[keys[i]]
+    }
+  ' "$env_target" > "$env_new"
+else
+  printf 'CODEMODE_CLOUDFLARE_URL=%s\nCODEMODE_CLOUDFLARE_TOKEN=%s\nCODEMODE_CLOUDFLARE_WORKER=%s\n' "$url" "$token" "$name" > "$env_new"
+fi
+
+file_mode() { stat -c %a "$1" 2> /dev/null || stat -f %Lp "$1"; }
+file_owner() { stat -c %u:%g "$1" 2> /dev/null || stat -f %u:%g "$1"; }
+
+# Writes $env_new to the env file, as EnvFile::write() of codemode/laravel
+# does: a new file in the same folder, then a rename over the old one, when
+# the new file gets the owner and the group of the old one. Else (another
+# group, a read-only folder, a file that a container mounts on its own) it
+# writes the file in place. The owner, the group and the mode stay; a new
+# file gets mode 600.
+write_env() {
+  local mode=600 owner="" tmp
+  if [ -e "$env_target" ]; then
+    mode="$(file_mode "$env_target")"
+    owner="$(file_owner "$env_target")"
+  fi
+  env_mode="$mode"
+  if tmp="$(mktemp "$(dirname "$env_target")/.codemode-env.XXXXXX" 2> /dev/null)"; then
+    env_tmp="$tmp"
+    if { [ -z "$owner" ] || [ "$(file_owner "$tmp")" = "$owner" ]; } \
+      && cat "$env_new" > "$tmp" && chmod "$mode" "$tmp" && mv -f "$tmp" "$env_target"; then
+      env_tmp=""
+      return 0
+    fi
+    rm -f "$tmp"
+    env_tmp=""
+  fi
+  if [ -e "$env_target" ]; then
+    cat "$env_new" 2> /dev/null > "$env_target"
+  else
+    (umask 077 && cat "$env_new" > "$env_target")
+  fi
+}
+
+# A secret put changes the token at once: the env file must get it. The
+# check above says that the file can be written.
+if ! printf '%s' "$token" | run_wrangler secret put RUNNER_TOKEN -c "$config" --name "$name" > "$log" 2>&1; then
+  wrangler_fault "wrangler secret put of $name failed. The Worker refuses every run until it has a token."
+fi
+
+env_mode=600
+if ! write_env 2> /dev/null; then
+  again="vendor/bin/$me --name $name --env-file $env_file"
+  if [ "$holds_worker" = 0 ]; then again="$again --replace"; fi
+  fault "$name has a new token now, but the script cannot write $env_file, so the token is lost. Each app server that uses $name gets HTTP 401 until it has a new token. Make $env_file writable, then run (with CLOUDFLARE_ACCOUNT_ID set): $again. It makes a new token and writes it."
+fi
+
+echo "deployed $name with a new token; CODEMODE_CLOUDFLARE_URL, CODEMODE_CLOUDFLARE_TOKEN and CODEMODE_CLOUDFLARE_WORKER written to $env_file (mode $env_mode)"
+echo "$cap_line"
+echo "next: if the app caches its config, run php artisan config:cache again. Give each app server that uses $name the new CODEMODE_CLOUDFLARE_TOKEN line: the old token no longer works."

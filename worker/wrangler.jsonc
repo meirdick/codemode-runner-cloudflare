@@ -1,0 +1,39 @@
+// The Cloudflare runner: the loader Worker of packages/runner-workerd with
+// its hosted entry (hosted.js: fail closed, routes, daily cap) and the
+// Durable Object of the replay bridge (durable-run.js). All files are in
+// ../../runner-workerd/worker. Nothing is copied.
+//
+// Deploy with ../bin/codemode-cloudflare-deploy. It also sets the
+// RUNNER_TOKEN secret and the daily cap. The Worker refuses every run until
+// RUNNER_TOKEN is set (fail closed).
+{
+  "name": "codemode-runner",
+  "main": "../../runner-workerd/worker/hosted.js",
+  "base_dir": "../../runner-workerd/worker",
+  "compatibility_date": "2026-12-01",
+  // Upload the files as they are, as local workerd runs them.
+  "no_bundle": true,
+  "find_additional_modules": true,
+  "rules": [
+    { "type": "ESModule", "globs": ["hosted.js", "core.js", "forms.js", "icu.js", "durable-run.js", "vendor/acorn.mjs"], "fallthrough": false },
+    // The harness goes into each Dynamic Worker as text.
+    { "type": "Text", "globs": ["isolate/harness.js", "isolate/gate.js", "isolate/math.js", "isolate/sort.js", "profile.json"], "fallthrough": false },
+    // Turn off the default rules, so that no other file is uploaded.
+    { "type": "Data", "globs": ["__none__"], "fallthrough": false },
+    { "type": "CompiledWasm", "globs": ["__none__"], "fallthrough": false }
+  ],
+  "worker_loaders": [{ "binding": "LOADER" }],
+  "durable_objects": {
+    "bindings": [{ "name": "DURABLE_RUN", "class_name": "DurableRun" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["DurableRun"] }],
+  // Daily cap on Dynamic Worker starts (UTC day). Each start adds 1, a
+  // refused start too (rule 12.11). Past it, a run gets
+  // RunnerUnavailable(capacity) before anything loads. GET /health with the
+  // token gives the day, the count and the cap. The deploy script sets it
+  // with --daily-cap.
+  "vars": { "MAX_DYNAMIC_WORKERS_PER_DAY": "1000" },
+  "observability": { "enabled": false },
+  "workers_dev": true,
+  "preview_urls": false
+}

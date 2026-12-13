@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# A fake wrangler for the tests of the deploy script and of codemode:install
+# cloudflare. It never calls Cloudflare. FAKE_DIR is its state folder:
+#   wrangler.log    one line per call: the directory, then the arguments
+#   var             the --var of the last deploy
+#   secret-length   the length of the last secret (the secret is not kept)
+# FAKE_VERSION      the version that --version gives (default 4.156.0)
+# FAKE_EXISTS       Worker names that "deployments list" finds, split at spaces
+# FAKE_LIST_FAIL    "deployments list" fails with an auth fault
+# FAKE_DEPLOY_FAIL  "deploy" fails with 50 lines of errors
+# FAKE_WHOAMI       the JSON of "whoami --json"; "out" = not logged in
+# FAKE_SECRET_LOCK  a file that "secret put" makes read-only (mode 444)
+# FAKE_SECRET_FAIL  "secret put" fails with an auth fault
+# FAKE_DEPLOY_NO_URL "deploy" succeeds and prints no workers.dev URL
+# FAKE_AUTH_TABLE   each fault also prints what wrangler 4 prints after an
+#                   auth error: the login email, a table of the account
+#                   (name and ID), the token scopes and a workers.dev host
+#   env             one line per call: WRANGLER_HIDE_BANNER FORCE_COLOR NO_COLOR
+set -u
+printf '%s :: %s\n' "$PWD" "$*" >> "$FAKE_DIR/wrangler.log"
+printf '%s %s %s\n' "${WRANGLER_HIDE_BANNER:-unset}" "${FORCE_COLOR:-unset}" "${NO_COLOR:-unset}" >> "$FAKE_DIR/env"
+
+# What wrangler 4 prints after an auth error (the values are fake).
+auth_table() {
+  [ -n "${FAKE_AUTH_TABLE:-}" ] || return 0
+  echo ""
+  echo "Getting User settings..."
+  echo "👋 You are logged in with an OAuth Token, associated with the email jane.doe@example.org."
+  echo "┌──────────────────────────────────┬──────────────────────────────────┐"
+  echo "│ Account Name                     │ Account ID                       │"
+  echo "├──────────────────────────────────┼──────────────────────────────────┤"
+  echo "│ jane.doe@example.org's Account   │ fedcba9876543210fedcba9876543210 │"
+  echo "├──────────────────────────────────┼──────────────────────────────────┤"
+  echo "│ Doe Widgets Ltd                  │ 00112233445566778899aabbccddeeff │"
+  echo "└──────────────────────────────────┴──────────────────────────────────┘"
+  echo "🔓 Token Permissions:"
+  echo "Scope (Access)"
+  echo "- account (read)"
+  echo "- workers_scripts (write)"
+  echo "- secrets_store (write)"
+  echo ""
+  echo "More than one account available but unable to select one in non-interactive mode."
+  echo "Available accounts are (\`<name>\`: \`<account_id>\`):"
+  echo "  \`Doe Widgets Ltd\`: \`00112233445566778899aabbccddeeff\`"
+  echo "The Worker answers on codemode-shop.jane-doe-sub.workers.dev."
+  echo "✘ [ERROR] Authentication error [code: 10000]"
+}
+cmd="${1:-}"
+shift || true
+name=""
+config=""
+var=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --name) name="$2"; shift 2 ;;
+    -c) config="$2"; shift 2 ;;
+    --var) var="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+case "$cmd" in
+  --version)
+    echo "${FAKE_VERSION:-4.156.0}"
+    ;;
+  whoami)
+    if [ "${FAKE_WHOAMI:-}" = "out" ]; then
+      echo '{"loggedIn":false}'
+      exit 1
+    fi
+    one='{"loggedIn":true,"accounts":[{"id":"0123456789abcdef0123456789abcdef","name":"Acme"}]}'
+    echo "${FAKE_WHOAMI:-$one}"
+    ;;
+  deploy)
+    # wrangler writes .wrangler/ next to its config.
+    mkdir -p "$(dirname "$config")/.wrangler/tmp"
+    echo x > "$(dirname "$config")/.wrangler/tmp/bundle.js"
+    printf '%s' "$var" > "$FAKE_DIR/var"
+    if [ -n "${FAKE_DEPLOY_FAIL:-}" ]; then
+      for i in $(seq 1 50); do
+        echo "X [ERROR] A request to the Cloudflare API (/accounts/${CLOUDFLARE_ACCOUNT_ID:-}/workers/scripts/$name) failed. Line $i of 50."
+      done
+      auth_table
+      exit 1
+    fi
+    if [ -n "${FAKE_DEPLOY_NO_URL:-}" ]; then
+      echo "Uploaded $name (1.00 sec)"
+      echo "No workers.dev route: the account has no workers.dev subdomain."
+      auth_table
+      exit 0
+    fi
+    echo "Total Upload: 120 KiB"
+    echo "Uploaded $name (1.00 sec)"
+    echo "Deployed $name triggers (0.50 sec)"
+    echo "  https://$name.fake-sub.workers.dev"
+    echo "Current Version ID: 00000000-0000-0000-0000-000000000000"
+    ;;
+  secret)
+    secret="$(cat)"
+    printf '%s' "${#secret}" > "$FAKE_DIR/secret-length"
+    if [ -n "${FAKE_SECRET_FAIL:-}" ]; then
+      echo "X [ERROR] A request to the Cloudflare API (/accounts/${CLOUDFLARE_ACCOUNT_ID:-}/workers/scripts/$name/secrets) failed."
+      auth_table
+      exit 1
+    fi
+    # The env file becomes read-only after the secret is put: a write fault.
+    if [ -n "${FAKE_SECRET_LOCK:-}" ]; then chmod 444 "$FAKE_SECRET_LOCK"; fi
+    echo "Success! Uploaded secret RUNNER_TOKEN"
+    ;;
+  deployments)
+    for known in ${FAKE_EXISTS:-}; do
+      if [ "$known" = "$name" ]; then
+        echo "Created: 2026-12-13T10:00:00Z"
+        exit 0
+      fi
+    done
+    if [ -n "${FAKE_LIST_FAIL:-}" ]; then
+      for i in $(seq 1 70); do
+        echo "X [ERROR] A request to the Cloudflare API (/accounts/${CLOUDFLARE_ACCOUNT_ID:-}/workers/scripts/$name/deployments) failed. Line $i of 70."
+      done
+      echo "  Authentication error [code: 10000]"
+      auth_table
+      exit 1
+    fi
+    echo "X [ERROR] A request to the Cloudflare API (/accounts/${CLOUDFLARE_ACCOUNT_ID:-}/workers/scripts/$name/deployments) failed."
+    echo "  This Worker does not exist on your account. [code: 10007]"
+    exit 1
+    ;;
+  *)
+    echo "fake wrangler: unknown command $cmd" >&2
+    exit 1
+    ;;
+esac

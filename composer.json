@@ -1,0 +1,83 @@
+{
+    "name": "codemode/runner-cloudflare",
+    "description": "Cloudflare runner for code mode: runs each program in a new Cloudflare Dynamic Worker, through the loader Worker of codemode/runner-workerd.",
+    "keywords": [
+        "laravel",
+        "mcp",
+        "ai",
+        "code-mode",
+        "javascript",
+        "cloudflare",
+        "workers",
+        "dynamic-workers",
+        "runner"
+    ],
+    "type": "library",
+    "license": "MIT",
+    "homepage": "https://codemode-laravel.meirdick.com",
+    "support": {
+        "issues": "https://github.com/meirdick/codemode/issues",
+        "source": "https://github.com/meirdick/codemode",
+        "docs": "https://codemode-laravel.meirdick.com/docs/"
+    },
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../codemode",
+            "options": {
+                "symlink": true,
+                "versions": {
+                    "codemode/codemode": "0.1.1"
+                }
+            }
+        },
+        {
+            "type": "path",
+            "url": "../runner-workerd",
+            "options": {
+                "symlink": true,
+                "versions": {
+                    "codemode/runner-workerd": "0.1.0"
+                }
+            }
+        }
+    ],
+    "require": {
+        "php": "^8.2",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "codemode/codemode": "^0.1.1",
+        "codemode/runner-workerd": "^0.1"
+    },
+    "require-dev": {
+        "pestphp/pest": "^3.0 || ^4.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "CodeMode\\Cloudflare\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "CodeMode\\Cloudflare\\Tests\\": "tests/"
+        }
+    },
+    "bin": [
+        "bin/codemode-cloudflare-deploy"
+    ],
+    "extra": {
+        "laravel": {
+            "codemode-runners": {
+                "cloudflare": "CodeMode\\Cloudflare\\CloudflareRunnerFactory"
+            }
+        }
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true,
+    "config": {
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        },
+        "sort-packages": true
+    }
+}

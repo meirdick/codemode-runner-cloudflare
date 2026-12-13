@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<phpunit xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+         bootstrap="vendor/autoload.php"
+         colors="true">
+    <testsuites>
+        <testsuite name="Unit">
+            <directory>tests/Unit</directory>
+        </testsuite>
+        <testsuite name="Local">
+            <directory>tests/Local</directory>
+        </testsuite>
+        <testsuite name="Attack">
+            <directory>tests/Attack</directory>
+        </testsuite>
+        <testsuite name="Hosted">
+            <directory>tests/Hosted</directory>
+        </testsuite>
+    </testsuites>
+    <groups>
+        <exclude>
+            <group>hosted</group>
+        </exclude>
+    </groups>
+    <source>
+        <include>
+            <directory>src</directory>
+        </include>
+    </source>
+</phpunit>
