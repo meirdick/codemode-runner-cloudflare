@@ -135,7 +135,7 @@ final class CloudflareRunner implements CodeRunner, Closeable
         return $this->tokenCommand;
     }
 
-    public function run(string $source, ToolBridge $bridge, ?Limits $limits = null, ?RunInputs $inputs = null): RunResult
+    public function run(string $source, ToolBridge $bridge, ?Limits $limits = null, ?RunInputs $inputs = null, mixed $input = null): RunResult
     {
         if ($limits !== null && $limits->maxMemoryBytes > self::MEMORY_CAP_BYTES) {
             throw new RunnerUnavailable('cloudflare', RunnerFault::Misconfigured, "max_memory_bytes is {$limits->maxMemoryBytes}; the Cloudflare runner takes at most ".self::MEMORY_CAP_BYTES.' (the platform cap is 128 MB for each isolate). Lower max_memory_bytes (in Laravel: CODEMODE_MAX_MEMORY_BYTES) to '.self::MEMORY_CAP_BYTES.' or less. A deploy of the Worker does not change this cap.');

@@ -62,17 +62,17 @@ function x9request(string $url, ?string $token, string $method, string $body): a
 it('X9 drops a Durable Object run when the host cancels it', function () {
     $runId = bin2hex(random_bytes(8));
     $round = fn (array $extra) => x9request(localHosted()->url().'/run', localHosted()->token, 'POST', json_encode([
-        'version' => 'loader-4/harness-4', 'runId' => $runId, 'source' => 'await tools.t({}); return 1;', 'tools' => ['t'],
+        'version' => 'loader-5/harness-5', 'runId' => $runId, 'source' => 'await tools.t({}); return 1;', 'tools' => ['t'],
         'limits' => ['timeoutMs' => 60_000, 'maxToolCalls' => 5, 'maxOutputBytes' => 1000, 'maxMemoryBytes' => 1 << 26], 'inputs' => ['nowMs' => 1, 'seed' => 1], ...$extra,
     ]));
     $entry = ['name' => 't', 'argsJson' => '{}', 'kind' => 'value', 'json' => '1'];
 
     [, $first] = $round(['journalFrom' => 0, 'journal' => []]);
-    [, $cancel] = x9request(localHosted()->url().'/run', localHosted()->token, 'POST', json_encode(['version' => 'loader-4/harness-4', 'runId' => $runId, 'cancel' => true]));
+    [, $cancel] = x9request(localHosted()->url().'/run', localHosted()->token, 'POST', json_encode(['version' => 'loader-5/harness-5', 'runId' => $runId, 'cancel' => true]));
 
     expect($first)->toContain('"type":"pending"')
         ->and($cancel)->toContain('"type":"canceled"')
         // The object holds no run: a tail of the journal gets "resend".
-        ->and(trim($round(['journalFrom' => 1, 'journal' => [$entry]])[1]))->toBe('{"type":"resend","version":"loader-4/harness-4"}');
+        ->and(trim($round(['journalFrom' => 1, 'journal' => [$entry]])[1]))->toBe('{"type":"resend","version":"loader-5/harness-5"}');
 });
 

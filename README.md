@@ -44,7 +44,7 @@ CLOUDFLARE_ACCOUNT_ID=<account ID> vendor/bin/codemode-cloudflare-deploy --name 
 - Each failure of a wrangler call (the check for a Worker of the name, the deploy, a deploy output with no URL, the secret) starts and ends with one line: what failed, and what to check (the account ID with `wrangler whoami`, `wrangler login`, the Workers Paid plan, the workers.dev subdomain). The wrangler output between them has no account data. After an auth error wrangler prints the login: the email, a table of the accounts (name and ID) and the scopes of the token. The script drops the table, the scopes and the list of accounts, and replaces each account ID (32 hex characters), each email address and each workers.dev host. It runs wrangler with `WRANGLER_HIDE_BANNER=true`, `FORCE_COLOR=0` and `NO_COLOR=1`. It also removes the color codes that wrangler still prints, drops the line with the path of the wrangler credentials, and writes `~` for the home folder.
 - After a deploy that makes a new token, the script says: run `php artisan config:cache` again if the app caches its config, and give each app server that uses the Worker the new token line (the old token no longer works).
 - An option with no value gives `<option> needs a value` (exit 2).
-- After `composer update`, run the script again with `--keep-token`: the loader and the runner must have the same protocol version (`loader-4/harness-4`). A mismatch is `RunnerUnavailable(misconfigured)`, and the message names `vendor/bin/codemode-cloudflare-deploy --keep-token --name <the Worker of the URL>`.
+- After `composer update`, run the script again with `--keep-token`: the loader and the runner must have the same protocol version (`loader-5/harness-5`). A mismatch is `RunnerUnavailable(misconfigured)`, and the message names `vendor/bin/codemode-cloudflare-deploy --keep-token --name <the Worker of the URL>`.
 - The Worker fails closed: without the secret, or with a secret of less than 32 characters, every route answers 503. Without the token, every route answers 401, `/health` too. For a 503, the fault message names a deploy that makes a new token (`vendor/bin/codemode-cloudflare-deploy --name <the Worker of the URL>`, also `CloudflareRunner::tokenCommand()`), not `--keep-token`: a code-only deploy does not set a token.
 
 ## Config
@@ -89,7 +89,7 @@ CLOUDFLARE_ACCOUNT_ID=<account ID> vendor/bin/codemode-cloudflare-deploy --name 
 
   ```sh
   curl -H "Authorization: Bearer $CODEMODE_CLOUDFLARE_TOKEN" "$CODEMODE_CLOUDFLARE_URL/health"
-  # {"ok":true,"version":"loader-4/harness-4","lastExit":null,"cap":{"day":"2026-12-12","count":61459,"cap":70000}}
+  # {"ok":true,"version":"loader-5/harness-5","lastExit":null,"cap":{"day":"2026-12-12","count":61459,"cap":70000}}
   ```
 
   From PHP: `$runner->dailyCap()` on a `CloudflareRunner` gives `['day' => ..., 'count' => ..., 'cap' => ...]`, or null. The add of a start that has just begun can come some ms after the start.

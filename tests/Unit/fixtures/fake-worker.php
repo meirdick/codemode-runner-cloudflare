@@ -3,7 +3,7 @@
 // Router for `php -S`: a fake loader Worker for the tests of the deploy
 // script and of codemode:install cloudflare. It answers only GET /health.
 // FAKE_TOKEN      the token that it takes
-// FAKE_VERSION    the loader version (default loader-4/harness-4)
+// FAKE_VERSION    the loader version (default loader-5/harness-5)
 // FAKE_CAP        the cap that /health gives (default 1000)
 // FAKE_COUNT      the count that /health gives (default 3)
 // FAKE_DIR        each request appends one line to FAKE_DIR/worker.log
@@ -31,7 +31,7 @@ if (($_SERVER['HTTP_AUTHORIZATION'] ?? '') !== 'Bearer '.getenv('FAKE_TOKEN')) {
 header('Content-Type: application/json');
 echo json_encode([
     'ok' => true,
-    'version' => getenv('FAKE_VERSION') ?: 'loader-4/harness-4',
+    'version' => getenv('FAKE_VERSION') ?: 'loader-5/harness-5',
     'lastExit' => null,
     'cap' => ['day' => gmdate('Y-m-d'), 'count' => (int) (getenv('FAKE_COUNT') ?: 3), 'cap' => (int) (getenv('FAKE_CAP') ?: 1000)],
 ]);

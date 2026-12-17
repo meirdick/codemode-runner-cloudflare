@@ -60,7 +60,7 @@ it('answers 401 without the token on every route, /health too', function (string
 // A run ID names the Durable Object of the run. Only hex IDs reach it, so a
 // caller cannot reach the daily cap object ("budget:YYYY-MM-DD").
 it('refuses a run ID that is not 16 to 64 hex characters', function (string $runId) {
-    $body = json_encode(['version' => 'loader-4/harness-4', 'runId' => $runId, 'cancel' => true]);
+    $body = json_encode(['version' => 'loader-5/harness-5', 'runId' => $runId, 'cancel' => true]);
     [$status, $text] = request(localHosted()->url().'/run', localHosted()->token, 'POST', $body);
 
     expect($status)->toBe(400)->and($text)->toContain('runId must be 16 to 64 hex characters');

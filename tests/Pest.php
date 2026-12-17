@@ -67,7 +67,7 @@ function freeHighPort(): int
  * @param  int  $status  not 0: every route answers this status (503: no RUNNER_TOKEN)
  * @return string its URL
  */
-function fakeWorker(string $dir, string $token, int $cap = 1000, string $version = 'loader-4/harness-4', int $count = 3, int $status = 0): string
+function fakeWorker(string $dir, string $token, int $cap = 1000, string $version = 'loader-5/harness-5', int $count = 3, int $status = 0): string
 {
     $port = freeHighPort();
     $proc = proc_open(
@@ -193,7 +193,7 @@ final class LedgerRunner implements CodeRunner, Closeable
         file_put_contents(self::file(), $line, FILE_APPEND | LOCK_EX);
     }
 
-    public function run(string $source, ToolBridge $bridge, ?Limits $limits = null, ?RunInputs $inputs = null): RunResult
+    public function run(string $source, ToolBridge $bridge, ?Limits $limits = null, ?RunInputs $inputs = null, mixed $input = null): RunResult
     {
         self::checkBudget();
         $t = microtime(true);
