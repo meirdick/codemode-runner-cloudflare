@@ -141,7 +141,7 @@ it('declares its factory and its script (rules 15.1, 15.5)', function () {
 
     expect($composer['extra']['laravel']['codemode-runners'])->toBe(['cloudflare' => CloudflareRunnerFactory::class])
         ->and($composer['require']['php'])->toBe('^8.2')
-        ->and($composer['require']['codemode/codemode'])->toBe('^0.1.1')
+        ->and($composer['require']['codemode/codemode'])->toBe('^0.2.0')
         ->and($composer['bin'])->toBe(['bin/codemode-cloudflare-deploy'])
         ->and(is_executable(dirname(__DIR__, 2).'/bin/codemode-cloudflare-deploy'))->toBeTrue();
 });
